@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, LoaderCircle, LockKeyhole,
-  LogOut, Search, Shield, ShieldAlert
+  AlertTriangle, ArrowLeft, BarChart3, CheckCircle2, ExternalLink, LoaderCircle,
+  LockKeyhole, LogOut, Search, Shield, ShieldAlert
 } from "lucide-react";
 import { supabase } from "./supabase";
 import "./style.css";
@@ -18,6 +18,219 @@ function explainDetection(label) {
     return "This commonly indicates suspected malware hosting or delivery. A URL scan does not prove a device was infected.";
   }
   return "This is the engine's own detection label; consult its classification for the exact meaning.";
+}
+
+function getRiskCategory(score) {
+  if (score < 50) return "high";
+  if (score < 80) return "medium";
+  return "lower";
+}
+
+function getScanDay(scan) {
+  const date = new Date(scan.createdAt);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
+}
+
+function ScanInsights({ history }) {
+  const [range, setRange] = useState("30d");
+  const [riskFilter, setRiskFilter] = useState("all");
+  const [selectedDate, setSelectedDate] = useState("");
+  const [selectedDomain, setSelectedDomain] = useState("");
+  const scans = Array.isArray(history.scans) ? history.scans : [];
+  const rangeDays = range === "7d" ? 7 : range === "30d" ? 30 : null;
+  const cutoff = rangeDays ? Date.now() - rangeDays * 86400000 : 0;
+  const periodScans = scans.filter((scan) => {
+    const scannedAt = new Date(scan.createdAt).getTime();
+    return !Number.isNaN(scannedAt) && scannedAt >= cutoff;
+  });
+  const filteredScans = periodScans.filter((scan) => {
+    const matchesRisk = riskFilter === "all" || getRiskCategory(scan.score) === riskFilter;
+    const matchesDate = !selectedDate || getScanDay(scan) === selectedDate;
+    const matchesDomain = !selectedDomain || scan.domain === selectedDomain;
+    return matchesRisk && matchesDate && matchesDomain;
+  });
+  const riskCounts = {
+    lower: periodScans.filter((scan) => getRiskCategory(scan.score) === "lower").length,
+    medium: periodScans.filter((scan) => getRiskCategory(scan.score) === "medium").length,
+    high: periodScans.filter((scan) => getRiskCategory(scan.score) === "high").length
+  };
+  const averageScore = filteredScans.length
+    ? Math.round(filteredScans.reduce((sum, scan) => sum + Number(scan.score || 0), 0) / filteredScans.length)
+    : null;
+  const vtDetections = filteredScans.reduce((sum, scan) => {
+    if (!scan.vt?.available) return sum;
+    return sum + Number(scan.vt.malicious || 0) + Number(scan.vt.suspicious || 0);
+  }, 0);
+  const dateKeys = rangeDays
+    ? Array.from({ length: rangeDays }, (_, index) => {
+      const date = new Date();
+      date.setUTCHours(0, 0, 0, 0);
+      date.setUTCDate(date.getUTCDate() - (rangeDays - index - 1));
+      return date.toISOString().slice(0, 10);
+    })
+    : [...new Set(periodScans.map(getScanDay).filter(Boolean))].sort().slice(-20);
+  const activity = dateKeys.map((day) => {
+    const dayScans = periodScans.filter((scan) => getScanDay(scan) === day);
+    return {
+      day,
+      count: dayScans.length,
+      lower: dayScans.filter((scan) => getRiskCategory(scan.score) === "lower").length,
+      medium: dayScans.filter((scan) => getRiskCategory(scan.score) === "medium").length,
+      high: dayScans.filter((scan) => getRiskCategory(scan.score) === "high").length
+    };
+  });
+  const maxActivity = Math.max(1, ...activity.map((point) => point.count));
+  const domainCounts = new Map();
+  filteredScans.forEach((scan) => {
+    if (scan.domain) domainCounts.set(scan.domain, (domainCounts.get(scan.domain) || 0) + 1);
+  });
+  const topDomains = [...domainCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const formatDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, {
+    month: "short", day: "numeric"
+  });
+  const selectRisk = (category) => {
+    setRiskFilter(riskFilter === category ? "all" : category);
+    setSelectedDate("");
+    setSelectedDomain("");
+  };
+
+  if (!history.enabled) {
+    return (
+      <section className="panel insights-panel">
+        <div className="insights-heading">
+          <div><h2><BarChart3 size={19} /> Scan insights</h2><p className="muted">Interactive analysis of your private scan history.</p></div>
+        </div>
+        <p className="muted">{history.note || "Private scan history is unavailable."}</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="panel insights-panel">
+      <div className="insights-heading">
+        <div>
+          <h2><BarChart3 size={19} /> Scan insights</h2>
+          <p className="muted">Explore patterns in your private scan history. Current data covers up to 20 recent scans.</p>
+        </div>
+        <label className="range-control">
+          <span>Time range</span>
+          <select
+            aria-label="Insights time range"
+            value={range}
+            onChange={(event) => {
+              setRange(event.target.value);
+              setSelectedDate("");
+              setSelectedDomain("");
+            }}
+          >
+            <option value="7d">Last 7 days</option>
+            <option value="30d">Last 30 days</option>
+            <option value="all">All recent</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="insight-metrics">
+        <article className="insight-metric"><span>Scans in view</span><strong>{filteredScans.length}</strong><small>With selected filters</small></article>
+        <article className="insight-metric"><span>High-risk indicators</span><strong className="metric-high">{filteredScans.filter((scan) => getRiskCategory(scan.score) === "high").length}</strong><small>Scores below 50</small></article>
+        <article className="insight-metric"><span>Average indicator score</span><strong>{averageScore === null ? "N/A" : averageScore}</strong><small>Not an accuracy percentage</small></article>
+        <article className="insight-metric"><span>VT detections</span><strong>{vtDetections}</strong><small>Malicious + suspicious engine results</small></article>
+      </div>
+
+      <div className="insights-grid">
+        <section className="insight-card activity-card">
+          <div className="insight-card-heading">
+            <div><h3>Scan activity</h3><p className="muted">Select a day to filter the results below.</p></div>
+            {selectedDate && <button className="text-button" onClick={() => setSelectedDate("")}>Clear day</button>}
+          </div>
+          {activity.length ? (
+            <div className="activity-chart" aria-label="Daily scan activity chart">
+              {activity.map((point) => (
+                <button
+                  type="button"
+                  className={`activity-column${selectedDate === point.day ? " selected" : ""}`}
+                  key={point.day}
+                  title={`${formatDay(point.day)}: ${point.count} scan${point.count === 1 ? "" : "s"}`}
+                  aria-label={`${formatDay(point.day)}, ${point.count} scans`}
+                  aria-pressed={selectedDate === point.day}
+                  onClick={() => setSelectedDate(selectedDate === point.day ? "" : point.day)}
+                >
+                  <span className="activity-track">
+                    <span className="activity-stack" style={{ height: `${point.count ? Math.max(5, point.count / maxActivity * 100) : 0}%` }}>
+                      <i className="activity-high" style={{ flexGrow: point.high }} />
+                      <i className="activity-medium" style={{ flexGrow: point.medium }} />
+                      <i className="activity-lower" style={{ flexGrow: point.lower }} />
+                    </span>
+                  </span>
+                  <small>{formatDay(point.day)}</small>
+                </button>
+              ))}
+            </div>
+          ) : <p className="empty-insights">No saved scans fall within this time range.</p>}
+          <div className="chart-legend">
+            <span><i className="legend-high" /> High risk</span>
+            <span><i className="legend-medium" /> Some indicators</span>
+            <span><i className="legend-lower" /> Lower indicators</span>
+          </div>
+        </section>
+
+        <section className="insight-card">
+          <div className="insight-card-heading"><div><h3>Risk distribution</h3><p className="muted">Choose a category to filter results.</p></div></div>
+          <div className="risk-filter-list">
+            <button type="button" className={riskFilter === "all" ? "active" : ""} onClick={() => selectRisk("all")} aria-pressed={riskFilter === "all"}>
+              <span><i className="legend-all" /> All scans</span><b>{periodScans.length}</b>
+            </button>
+            <button type="button" className={riskFilter === "high" ? "active" : ""} onClick={() => selectRisk("high")} aria-pressed={riskFilter === "high"}>
+              <span><i className="legend-high" /> High risk (&lt;50)</span><b>{riskCounts.high}</b>
+            </button>
+            <button type="button" className={riskFilter === "medium" ? "active" : ""} onClick={() => selectRisk("medium")} aria-pressed={riskFilter === "medium"}>
+              <span><i className="legend-medium" /> Some indicators (50-79)</span><b>{riskCounts.medium}</b>
+            </button>
+            <button type="button" className={riskFilter === "lower" ? "active" : ""} onClick={() => selectRisk("lower")} aria-pressed={riskFilter === "lower"}>
+              <span><i className="legend-lower" /> Lower indicators (80+)</span><b>{riskCounts.lower}</b>
+            </button>
+          </div>
+          <div className="domain-insights">
+            <h4>Most scanned domains</h4>
+            {topDomains.length ? topDomains.map(([domain, count]) => (
+              <button
+                type="button"
+                key={domain}
+                className={selectedDomain === domain ? "selected" : ""}
+                onClick={() => setSelectedDomain(selectedDomain === domain ? "" : domain)}
+                aria-pressed={selectedDomain === domain}
+              >
+                <span>{domain}</span><b>{count}</b>
+              </button>
+            )) : <p className="empty-insights">No domain data for these filters.</p>}
+          </div>
+        </section>
+      </div>
+
+      <div className="insight-results-heading">
+        <h3>Filtered scans <span>{filteredScans.length}</span></h3>
+        {(selectedDomain || selectedDate || riskFilter !== "all") && (
+          <button className="text-button" onClick={() => {
+            setRiskFilter("all");
+            setSelectedDate("");
+            setSelectedDomain("");
+          }}>Clear filters</button>
+        )}
+      </div>
+      {filteredScans.length ? (
+        <div className="insight-scan-list">
+          {filteredScans.map((scan) => (
+            <div className="insight-scan-row" key={scan._id}>
+              <div><strong>{scan.domain || scan.url}</strong><small>{new Date(scan.createdAt).toLocaleString()}</small></div>
+              <span className={`scan-risk ${getRiskCategory(scan.score)}`}>{getRiskCategory(scan.score) === "lower" ? "Lower indicators" : getRiskCategory(scan.score) === "medium" ? "Some indicators" : "High risk"}</span>
+              <b>{scan.score}/100</b>
+            </div>
+          ))}
+        </div>
+      ) : <p className="empty-insights">{scans.length ? "No scans match the selected filters." : "Your saved scans will appear here after your first scan."}</p>}
+      <p className="insights-footnote">Risk categories describe LinkGuard indicator scores, not verified attack outcomes. A higher score means fewer risk indicators; it is not a probability or accuracy measure.</p>
+    </section>
+  );
 }
 
 function AuthScreen({ initialError }) {
@@ -361,15 +574,7 @@ function App() {
             <p className="disclaimer"><AlertTriangle size={15} />{report.disclaimer}</p>
           </section>
         )}
-        <section className="panel history-panel">
-          <h3><Search size={17} /> Your recent scans</h3>
-          {history.enabled && history.scans.length ? history.scans.map((scan) => (
-            <div className="info-row" key={scan._id}>
-              <span>{scan.domain} · {new Date(scan.createdAt).toLocaleString()}</span>
-              <b>{scan.score}/100</b>
-            </div>
-          )) : <p className="muted">{history.note || "No scans have been saved yet."}</p>}
-        </section>
+        <ScanInsights history={history} />
         <footer><span>LinkGuard · private account scan history</span><span>Use independent verification before trusting a site.</span></footer>
       </main>
     </div>

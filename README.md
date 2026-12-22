@@ -46,6 +46,7 @@ For VS Code debugging, start both servers using the steps above, then select **L
 - Enable email/password sign-in and email confirmation in Supabase Auth. Set `https://linkguard-mfif.onrender.com` as the Site URL and allow `https://linkguard-mfif.onrender.com/login` as a redirect. Only the exact `ALLOWED_EMAIL` account may scan or read history.
 - The Render service builds and serves both the React app and API from one public URL.
 - Scan history is scoped by the authenticated Supabase user ID and is private to that account.
+- The signed-in dashboard provides interactive time-range, risk-category, date, and domain filters, with scan activity, score summaries, and VirusTotal detection counts. Insights use the latest 20 scans returned by the history API; scores are indicators, not accuracy percentages or verified attack outcomes.
 - The local frontend continues to call `http://localhost:5000` in development. Production uses same-origin API requests.
 
 ## Important safety / accuracy notes
