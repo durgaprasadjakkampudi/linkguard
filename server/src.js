@@ -33,10 +33,9 @@ Scan.schema.index({ userId: 1, createdAt: -1 });
 async function requireAuthenticatedUser(req, res, next) {
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
-  const allowedEmail = process.env.ALLOWED_EMAIL?.trim().toLowerCase();
   const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
 
-  if (!supabaseUrl || !supabaseAnonKey || !allowedEmail) {
+  if (!supabaseUrl || !supabaseAnonKey) {
     return res.status(503).json({ error: "Authentication is not fully configured." });
   }
   if (!token) return res.status(401).json({ error: "Sign in to continue." });
@@ -58,9 +57,6 @@ async function requireAuthenticatedUser(req, res, next) {
     const email = String(user.email || "").trim().toLowerCase();
     if (!user.id || !email || !user.email_confirmed_at) {
       return res.status(403).json({ error: "Verify your email address before using LinkGuard." });
-    }
-    if (email !== allowedEmail) {
-      return res.status(403).json({ error: "This account is not authorized to use LinkGuard." });
     }
 
     req.user = { id: user.id, email };

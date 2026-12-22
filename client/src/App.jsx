@@ -234,9 +234,7 @@ function ScanInsights({ history }) {
 }
 
 function AuthScreen({ initialError }) {
-  const [mode, setMode] = useState("login");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -253,27 +251,14 @@ function AuthScreen({ initialError }) {
     setMessage("");
     try {
       const normalizedEmail = email.trim().toLowerCase();
-      if (mode === "signup") {
-        const { data, error: authError } = await supabase.auth.signUp({
-          email: normalizedEmail,
-          password,
-          options: { emailRedirectTo: `${window.location.origin}/login` }
-        });
-        if (authError) throw authError;
-        if (data.session) {
-          setMessage("Account created. Verify your email before scanning.");
-        } else {
-          setMessage("Check your email and confirm the address, then sign in.");
-        }
-      } else {
-        const { error: authError } = await supabase.auth.signInWithPassword({
-          email: normalizedEmail,
-          password
-        });
-        if (authError) throw authError;
-      }
+      const { error: authError } = await supabase.auth.signInWithOtp({
+        email: normalizedEmail,
+        options: { emailRedirectTo: `${window.location.origin}/login` }
+      });
+      if (authError) throw authError;
+      setMessage("Check your email for a one-time sign-in link. After confirmation, your scans will be private to your account.");
     } catch (authError) {
-      setError(authError.message || "Sign-in failed. Please try again.");
+      setError(authError.message || "Could not send the sign-in link. Please try again.");
     } finally {
       setBusy(false);
     }
@@ -283,13 +268,12 @@ function AuthScreen({ initialError }) {
     <div className="page">
       <nav className="nav">
         <div className="brand"><span className="brand-icon"><Shield /></span><span>LinkGuard</span></div>
-        <a className="nav-tag" href="/login">LOGIN</a>
       </nav>
       <main>
         <section className="auth-card">
           <div className="eyebrow"><LockKeyhole size={14} /> PRIVATE SCAN HISTORY</div>
-          <h2>{mode === "login" ? "Sign in to LinkGuard" : "Create your account"}</h2>
-          <p className="sub auth-sub">Your scans are saved to your account and are not visible to other users.</p>
+          <h2>Sign in with email</h2>
+          <p className="sub auth-sub">We will email you a one-time sign-in link. Your scans stay private to your account.</p>
           <form className="auth-form" onSubmit={handleSubmit}>
             <label htmlFor="auth-email">Email address</label>
             <input
@@ -300,36 +284,15 @@ function AuthScreen({ initialError }) {
               onChange={(event) => setEmail(event.target.value)}
               required
             />
-            <label htmlFor="auth-password">Password</label>
-            <input
-              id="auth-password"
-              type="password"
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-              minLength={8}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              required
-            />
             {!supabase && <div className="error" role="alert">Supabase sign-in is not configured yet.</div>}
             {(error || initialError) && <div className="error" role="alert"><AlertTriangle size={17} />{error || initialError}</div>}
             {message && <p className="auth-message" role="status">{message}</p>}
             <button className="auth-submit" type="submit" disabled={busy || !supabase}>
               {busy && <LoaderCircle className="spin" size={17} />}
-              {mode === "login" ? "Sign in" : "Create account"}
+              {busy ? "Sending link..." : "Email me a sign-in link"}
             </button>
           </form>
-          <button
-            className="auth-toggle"
-            type="button"
-            onClick={() => {
-              setMode(mode === "login" ? "signup" : "login");
-              setError("");
-              setMessage("");
-            }}
-          >
-            {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
-          </button>
-          <p className="muted auth-footnote">Only the email address configured by the administrator can scan and access history. Email verification is required.</p>
+          <p className="muted auth-footnote">Email verification is required. Each account can access only its own scan history.</p>
         </section>
         <footer><span>LinkGuard · URL threat indicators</span><span>Use independent verification before trusting a site.</span></footer>
       </main>

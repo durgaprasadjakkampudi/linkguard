@@ -42,8 +42,8 @@ For VS Code debugging, start both servers using the steps above, then select **L
 ## 4. Public deployment (Render)
 - Push this project to a GitHub repository and create a Render Blueprint from `render.yaml`.
 - Add `VT_API_KEY` and a MongoDB Atlas `MONGODB_URI` as private Render environment variables. Do not use the local MongoDB URI for a public deployment.
-- Configure Supabase Email Auth, then set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `ALLOWED_EMAIL` in Render. The `VITE_` values are public client configuration; the server verifies each access token with Supabase.
-- Enable email/password sign-in and email confirmation in Supabase Auth. Set `https://linkguard-mfif.onrender.com` as the Site URL and allow `https://linkguard-mfif.onrender.com/login` as a redirect. Only the exact `ALLOWED_EMAIL` account may scan or read history.
+- Configure Supabase Email Auth, then set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, and `VITE_SUPABASE_ANON_KEY` in Render. The `VITE_` values are public client configuration; the server verifies each access token with Supabase.
+- Enable email sign-in, email confirmation, and user signups in Supabase Auth. The app uses passwordless one-time email links. Set `https://linkguard-mfif.onrender.com` as the Site URL and allow `https://linkguard-mfif.onrender.com/login` as a redirect. Any email-confirmed Supabase user may sign in; scan history is private to that user's Supabase ID.
 - The Render service builds and serves both the React app and API from one public URL.
 - Scan history is scoped by the authenticated Supabase user ID and is private to that account.
 - The signed-in dashboard provides interactive time-range, risk-category, date, and domain filters, with scan activity, score summaries, and VirusTotal detection counts. Insights use the latest 20 scans returned by the history API; scores are indicators, not accuracy percentages or verified attack outcomes.
