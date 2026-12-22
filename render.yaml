@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: linkguard
+    runtime: node
+    plan: free
+    buildCommand: npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_SCAN_HISTORY
+        value: "false"
+      - key: VT_API_KEY
+        sync: false
+      - key: MONGODB_URI
+        sync: false
