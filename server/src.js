@@ -11,8 +11,6 @@ dotenv.config({ path: resolve(serverRoot, ".env") });
 const app = express();
 const projectRoot = resolve(serverRoot, "..");
 const clientDist = resolve(projectRoot, "client", "dist");
-const historyEnabled = process.env.ENABLE_SCAN_HISTORY === "true" ||
-  process.env.NODE_ENV !== "production";
 const clientOrigins = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
@@ -23,49 +21,14 @@ app.use(express.json({ limit: "10kb" }));
 app.use(express.static(clientDist));
 
 const Scan = mongoose.model("Scan", new mongoose.Schema({
-  userId: { type: String, required: true },
-  userEmail: { type: String, required: true },
-  url: String, domain: String, score: Number, verdict: String,
-  flags: [String], vt: Object, domainAgeDays: Number, createdAt: { type: Date, default: Date.now }
+  url: { type: String, required: true },
+  domain: { type: String, required: true },
+  score: { type: Number, required: true },
+  verdict: { type: String, required: true },
+  shared: { type: Boolean, default: false },
+  createdAt: { type: Date, default: Date.now }
 }));
-Scan.schema.index({ userId: 1, createdAt: -1 });
-
-async function requireAuthenticatedUser(req, res, next) {
-  const supabaseUrl = process.env.SUPABASE_URL;
-  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
-  const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
-
-  if (!supabaseUrl || !supabaseAnonKey) {
-    return res.status(503).json({ error: "Authentication is not fully configured." });
-  }
-  if (!token) return res.status(401).json({ error: "Sign in to continue." });
-
-  try {
-    const response = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/user`, {
-      headers: { apikey: supabaseAnonKey, authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(10000)
-    });
-    if (response.status === 401 || response.status === 403) {
-      return res.status(401).json({ error: "Your session is invalid or expired. Sign in again." });
-    }
-    if (!response.ok) {
-      console.error("Supabase user verification failed:", response.status);
-      return res.status(503).json({ error: "Could not verify your account right now." });
-    }
-
-    const user = await response.json();
-    const email = String(user.email || "").trim().toLowerCase();
-    if (!user.id || !email || !user.email_confirmed_at) {
-      return res.status(403).json({ error: "Verify your email address before using LinkGuard." });
-    }
-
-    req.user = { id: user.id, email };
-    next();
-  } catch (error) {
-    console.error("Supabase user verification unavailable:", error.name);
-    res.status(503).json({ error: "Could not verify your account right now." });
-  }
-}
+Scan.schema.index({ createdAt: -1 });
 
 function normalizeAndValidate(input) {
   if (typeof input !== "string" || !input.trim()) throw new Error("Please enter a URL.");
@@ -219,16 +182,11 @@ app.get("/api/health", (_req, res) => res.json({
   service: "LinkGuard API",
   mongodb: {
     configured: Boolean(process.env.MONGODB_URI),
-    connected: mongoose.connection.readyState === 1,
-    historyEnabled
+    connected: mongoose.connection.readyState === 1
   }
 }));
 
-app.get("/api/auth/me", requireAuthenticatedUser, (req, res) => {
-  res.json({ user: { email: req.user.email } });
-});
-
-app.post("/api/scan", requireAuthenticatedUser, async (req, res) => {
+app.post("/api/scan", async (req, res) => {
   try {
     const parsed = normalizeAndValidate(req.body?.url);
     const { flags, heuristicRisk } = heuristicScan(parsed);
@@ -252,68 +210,61 @@ app.post("/api/scan", requireAuthenticatedUser, async (req, res) => {
       virusTotal: vt, scannedAt: new Date().toISOString(),
       disclaimer: "This score is an indicator, not a guarantee. Never enter passwords or payment details on a site you do not independently trust."
     };
-    const history = {
+    report.history = {
       saved: false,
-      note: !historyEnabled
-        ? "Scan history is disabled for this public deployment."
+      note: mongoose.connection.readyState === 1
+        ? "MongoDB is saving this scan to the shared recent-scans history."
         : process.env.MONGODB_URI
-        ? "MongoDB is not connected; this scan was not saved."
-        : "MongoDB is not configured; this scan was not saved."
+        ? "Scan completed, but MongoDB is not connected; it was not saved."
+        : "Scan completed, but MongoDB is not configured; it was not saved."
     };
-    if (historyEnabled && mongoose.connection.readyState === 1) {
+    if (mongoose.connection.readyState === 1) {
       try {
         await Scan.create({
-          userId: req.user.id,
-          userEmail: req.user.email,
           url: report.url,
           domain: report.domain,
           score,
           verdict,
-          flags,
-          vt,
-          domainAgeDays: domain.ageDays
+          shared: true
         });
-        history.saved = true;
-        history.note = "Saved to your private scan history.";
+        report.history.saved = true;
+        report.history.note = "Saved to the shared MongoDB recent-scans history.";
       } catch (error) {
-        console.error("Failed to save scan history:", error.name);
-        history.note = "Scan completed, but MongoDB could not save it.";
+        console.error("Failed to save recent scan:", error.name);
+        report.history.note = "Scan completed, but MongoDB could not save it.";
       }
     }
-    report.history = history;
     res.json(report);
   } catch (error) {
     res.status(400).json({ error: error.message || "Unable to scan this URL." });
   }
 });
 
-app.get("/api/history", requireAuthenticatedUser, async (req, res) => {
-  if (!historyEnabled) {
-    return res.json({
-      enabled: false,
-      scans: [],
-      note: "Scan history is disabled for this deployment."
-    });
-  }
+app.get("/api/history", async (_req, res) => {
   if (mongoose.connection.readyState !== 1) {
     return res.json({
       enabled: false,
       scans: [],
       note: process.env.MONGODB_URI
-        ? "MongoDB is not connected; scan history is unavailable."
-        : "MongoDB is not configured; scan history is unavailable."
+        ? "MongoDB is not connected; recent scans are unavailable."
+        : "MongoDB is not configured; recent scans are unavailable."
     });
   }
+
   try {
-    const scans = await Scan.find({ userId: req.user.id })
-      .select("url domain score verdict flags vt domainAgeDays createdAt")
+    const scans = await Scan.find({ shared: true })
+      .select("domain score verdict createdAt")
       .sort({ createdAt: -1 })
       .limit(20)
       .lean();
     res.json({ enabled: true, scans });
   } catch (error) {
-    console.error("Failed to load scan history:", error.name);
-    res.status(503).json({ enabled: false, scans: [], note: "MongoDB could not load scan history." });
+    console.error("Failed to load recent scans:", error.name);
+    res.status(503).json({
+      enabled: false,
+      scans: [],
+      note: "MongoDB could not load recent scans."
+    });
   }
 });
 

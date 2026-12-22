@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, BarChart3, CheckCircle2, ExternalLink, LoaderCircle,
-  LockKeyhole, LogOut, Search, Shield, ShieldAlert
+  AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, LoaderCircle,
+  Search, Shield, ShieldAlert
 } from "lucide-react";
-import { supabase } from "./supabase";
 import "./style.css";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL ||
@@ -20,373 +19,59 @@ function explainDetection(label) {
   return "This is the engine's own detection label; consult its classification for the exact meaning.";
 }
 
-function getRiskCategory(score) {
-  if (score < 50) return "high";
-  if (score < 80) return "medium";
-  return "lower";
-}
-
-function getScanDay(scan) {
-  const date = new Date(scan.createdAt);
-  return Number.isNaN(date.getTime()) ? "" : date.toISOString().slice(0, 10);
-}
-
-function ScanInsights({ history }) {
-  const [range, setRange] = useState("30d");
-  const [riskFilter, setRiskFilter] = useState("all");
-  const [selectedDate, setSelectedDate] = useState("");
-  const [selectedDomain, setSelectedDomain] = useState("");
+function RecentScans({ history }) {
   const scans = Array.isArray(history.scans) ? history.scans : [];
-  const rangeDays = range === "7d" ? 7 : range === "30d" ? 30 : null;
-  const cutoff = rangeDays ? Date.now() - rangeDays * 86400000 : 0;
-  const periodScans = scans.filter((scan) => {
-    const scannedAt = new Date(scan.createdAt).getTime();
-    return !Number.isNaN(scannedAt) && scannedAt >= cutoff;
-  });
-  const filteredScans = periodScans.filter((scan) => {
-    const matchesRisk = riskFilter === "all" || getRiskCategory(scan.score) === riskFilter;
-    const matchesDate = !selectedDate || getScanDay(scan) === selectedDate;
-    const matchesDomain = !selectedDomain || scan.domain === selectedDomain;
-    return matchesRisk && matchesDate && matchesDomain;
-  });
-  const riskCounts = {
-    lower: periodScans.filter((scan) => getRiskCategory(scan.score) === "lower").length,
-    medium: periodScans.filter((scan) => getRiskCategory(scan.score) === "medium").length,
-    high: periodScans.filter((scan) => getRiskCategory(scan.score) === "high").length
-  };
-  const averageScore = filteredScans.length
-    ? Math.round(filteredScans.reduce((sum, scan) => sum + Number(scan.score || 0), 0) / filteredScans.length)
-    : null;
-  const vtDetections = filteredScans.reduce((sum, scan) => {
-    if (!scan.vt?.available) return sum;
-    return sum + Number(scan.vt.malicious || 0) + Number(scan.vt.suspicious || 0);
-  }, 0);
-  const dateKeys = rangeDays
-    ? Array.from({ length: rangeDays }, (_, index) => {
-      const date = new Date();
-      date.setUTCHours(0, 0, 0, 0);
-      date.setUTCDate(date.getUTCDate() - (rangeDays - index - 1));
-      return date.toISOString().slice(0, 10);
-    })
-    : [...new Set(periodScans.map(getScanDay).filter(Boolean))].sort().slice(-20);
-  const activity = dateKeys.map((day) => {
-    const dayScans = periodScans.filter((scan) => getScanDay(scan) === day);
-    return {
-      day,
-      count: dayScans.length,
-      lower: dayScans.filter((scan) => getRiskCategory(scan.score) === "lower").length,
-      medium: dayScans.filter((scan) => getRiskCategory(scan.score) === "medium").length,
-      high: dayScans.filter((scan) => getRiskCategory(scan.score) === "high").length
-    };
-  });
-  const maxActivity = Math.max(1, ...activity.map((point) => point.count));
-  const domainCounts = new Map();
-  filteredScans.forEach((scan) => {
-    if (scan.domain) domainCounts.set(scan.domain, (domainCounts.get(scan.domain) || 0) + 1);
-  });
-  const topDomains = [...domainCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
-  const formatDay = (day) => new Date(`${day}T12:00:00Z`).toLocaleDateString(undefined, {
-    month: "short", day: "numeric"
-  });
-  const selectRisk = (category) => {
-    setRiskFilter(riskFilter === category ? "all" : category);
-    setSelectedDate("");
-    setSelectedDomain("");
-  };
-
-  if (!history.enabled) {
-    return (
-      <section className="panel insights-panel">
-        <div className="insights-heading">
-          <div><h2><BarChart3 size={19} /> Scan insights</h2><p className="muted">Interactive analysis of your private scan history.</p></div>
-        </div>
-        <p className="muted">{history.note || "Private scan history is unavailable."}</p>
-      </section>
-    );
-  }
 
   return (
-    <section className="panel insights-panel">
-      <div className="insights-heading">
-        <div>
-          <h2><BarChart3 size={19} /> Scan insights</h2>
-          <p className="muted">Explore patterns in your private scan history. Current data covers up to 20 recent scans.</p>
-        </div>
-        <label className="range-control">
-          <span>Time range</span>
-          <select
-            aria-label="Insights time range"
-            value={range}
-            onChange={(event) => {
-              setRange(event.target.value);
-              setSelectedDate("");
-              setSelectedDomain("");
-            }}
-          >
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-            <option value="all">All recent</option>
-          </select>
-        </label>
-      </div>
-
-      <div className="insight-metrics">
-        <article className="insight-metric"><span>Scans in view</span><strong>{filteredScans.length}</strong><small>With selected filters</small></article>
-        <article className="insight-metric"><span>High-risk indicators</span><strong className="metric-high">{filteredScans.filter((scan) => getRiskCategory(scan.score) === "high").length}</strong><small>Scores below 50</small></article>
-        <article className="insight-metric"><span>Average indicator score</span><strong>{averageScore === null ? "N/A" : averageScore}</strong><small>Not an accuracy percentage</small></article>
-        <article className="insight-metric"><span>VT detections</span><strong>{vtDetections}</strong><small>Malicious + suspicious engine results</small></article>
-      </div>
-
-      <div className="insights-grid">
-        <section className="insight-card activity-card">
-          <div className="insight-card-heading">
-            <div><h3>Scan activity</h3><p className="muted">Select a day to filter the results below.</p></div>
-            {selectedDate && <button className="text-button" onClick={() => setSelectedDate("")}>Clear day</button>}
-          </div>
-          {activity.length ? (
-            <div className="activity-chart" aria-label="Daily scan activity chart">
-              {activity.map((point) => (
-                <button
-                  type="button"
-                  className={`activity-column${selectedDate === point.day ? " selected" : ""}`}
-                  key={point.day}
-                  title={`${formatDay(point.day)}: ${point.count} scan${point.count === 1 ? "" : "s"}`}
-                  aria-label={`${formatDay(point.day)}, ${point.count} scans`}
-                  aria-pressed={selectedDate === point.day}
-                  onClick={() => setSelectedDate(selectedDate === point.day ? "" : point.day)}
-                >
-                  <span className="activity-track">
-                    <span className="activity-stack" style={{ height: `${point.count ? Math.max(5, point.count / maxActivity * 100) : 0}%` }}>
-                      <i className="activity-high" style={{ flexGrow: point.high }} />
-                      <i className="activity-medium" style={{ flexGrow: point.medium }} />
-                      <i className="activity-lower" style={{ flexGrow: point.lower }} />
-                    </span>
-                  </span>
-                  <small>{formatDay(point.day)}</small>
-                </button>
-              ))}
-            </div>
-          ) : <p className="empty-insights">No saved scans fall within this time range.</p>}
-          <div className="chart-legend">
-            <span><i className="legend-high" /> High risk</span>
-            <span><i className="legend-medium" /> Some indicators</span>
-            <span><i className="legend-lower" /> Lower indicators</span>
-          </div>
-        </section>
-
-        <section className="insight-card">
-          <div className="insight-card-heading"><div><h3>Risk distribution</h3><p className="muted">Choose a category to filter results.</p></div></div>
-          <div className="risk-filter-list">
-            <button type="button" className={riskFilter === "all" ? "active" : ""} onClick={() => selectRisk("all")} aria-pressed={riskFilter === "all"}>
-              <span><i className="legend-all" /> All scans</span><b>{periodScans.length}</b>
-            </button>
-            <button type="button" className={riskFilter === "high" ? "active" : ""} onClick={() => selectRisk("high")} aria-pressed={riskFilter === "high"}>
-              <span><i className="legend-high" /> High risk (&lt;50)</span><b>{riskCounts.high}</b>
-            </button>
-            <button type="button" className={riskFilter === "medium" ? "active" : ""} onClick={() => selectRisk("medium")} aria-pressed={riskFilter === "medium"}>
-              <span><i className="legend-medium" /> Some indicators (50-79)</span><b>{riskCounts.medium}</b>
-            </button>
-            <button type="button" className={riskFilter === "lower" ? "active" : ""} onClick={() => selectRisk("lower")} aria-pressed={riskFilter === "lower"}>
-              <span><i className="legend-lower" /> Lower indicators (80+)</span><b>{riskCounts.lower}</b>
-            </button>
-          </div>
-          <div className="domain-insights">
-            <h4>Most scanned domains</h4>
-            {topDomains.length ? topDomains.map(([domain, count]) => (
-              <button
-                type="button"
-                key={domain}
-                className={selectedDomain === domain ? "selected" : ""}
-                onClick={() => setSelectedDomain(selectedDomain === domain ? "" : domain)}
-                aria-pressed={selectedDomain === domain}
-              >
-                <span>{domain}</span><b>{count}</b>
-              </button>
-            )) : <p className="empty-insights">No domain data for these filters.</p>}
-          </div>
-        </section>
-      </div>
-
-      <div className="insight-results-heading">
-        <h3>Filtered scans <span>{filteredScans.length}</span></h3>
-        {(selectedDomain || selectedDate || riskFilter !== "all") && (
-          <button className="text-button" onClick={() => {
-            setRiskFilter("all");
-            setSelectedDate("");
-            setSelectedDomain("");
-          }}>Clear filters</button>
-        )}
-      </div>
-      {filteredScans.length ? (
-        <div className="insight-scan-list">
-          {filteredScans.map((scan) => (
-            <div className="insight-scan-row" key={scan._id}>
-              <div><strong>{scan.domain || scan.url}</strong><small>{new Date(scan.createdAt).toLocaleString()}</small></div>
-              <span className={`scan-risk ${getRiskCategory(scan.score)}`}>{getRiskCategory(scan.score) === "lower" ? "Lower indicators" : getRiskCategory(scan.score) === "medium" ? "Some indicators" : "High risk"}</span>
-              <b>{scan.score}/100</b>
+    <section className="panel recent-scans">
+      <h2>Recent scans</h2>
+      <p className="muted">When MongoDB is connected, full URLs are stored and the latest 20 domains, scores, and dates are shared with all visitors.</p>
+      {!history.enabled ? (
+        <p className="muted">{history.note}</p>
+      ) : scans.length ? (
+        <div className="recent-scan-list">
+          {scans.map((scan) => (
+            <div className="recent-scan-row" key={scan._id}>
+              <strong>{scan.domain}</strong>
+              <span>{scan.score}/100</span>
+              <small>{new Date(scan.createdAt).toLocaleString()}</small>
             </div>
           ))}
         </div>
-      ) : <p className="empty-insights">{scans.length ? "No scans match the selected filters." : "Your saved scans will appear here after your first scan."}</p>}
-      <p className="insights-footnote">Risk categories describe LinkGuard indicator scores, not verified attack outcomes. A higher score means fewer risk indicators; it is not a probability or accuracy measure.</p>
+      ) : <p className="muted">No scans have been saved yet.</p>}
     </section>
   );
 }
 
-function AuthScreen({ initialError }) {
-  const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [message, setMessage] = useState("");
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    if (!supabase) {
-      setError("Sign-in is not configured yet. Contact the LinkGuard administrator.");
-      return;
-    }
-
-    setBusy(true);
-    setError("");
-    setMessage("");
-    try {
-      const normalizedEmail = email.trim().toLowerCase();
-      const { error: authError } = await supabase.auth.signInWithOtp({
-        email: normalizedEmail,
-        options: { emailRedirectTo: `${window.location.origin}/login` }
-      });
-      if (authError) throw authError;
-      setMessage("Check your email for a one-time sign-in link. After confirmation, your scans will be private to your account.");
-    } catch (authError) {
-      setError(authError.message || "Could not send the sign-in link. Please try again.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="page">
-      <nav className="nav">
-        <div className="brand"><span className="brand-icon"><Shield /></span><span>LinkGuard</span></div>
-      </nav>
-      <main>
-        <section className="auth-card">
-          <div className="eyebrow"><LockKeyhole size={14} /> PRIVATE SCAN HISTORY</div>
-          <h2>Sign in with email</h2>
-          <p className="sub auth-sub">We will email you a one-time sign-in link. Your scans stay private to your account.</p>
-          <form className="auth-form" onSubmit={handleSubmit}>
-            <label htmlFor="auth-email">Email address</label>
-            <input
-              id="auth-email"
-              type="email"
-              autoComplete="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              required
-            />
-            {!supabase && <div className="error" role="alert">Supabase sign-in is not configured yet.</div>}
-            {(error || initialError) && <div className="error" role="alert"><AlertTriangle size={17} />{error || initialError}</div>}
-            {message && <p className="auth-message" role="status">{message}</p>}
-            <button className="auth-submit" type="submit" disabled={busy || !supabase}>
-              {busy && <LoaderCircle className="spin" size={17} />}
-              {busy ? "Sending link..." : "Email me a sign-in link"}
-            </button>
-          </form>
-          <p className="muted auth-footnote">Email verification is required. Each account can access only its own scan history.</p>
-        </section>
-        <footer><span>LinkGuard · URL threat indicators</span><span>Use independent verification before trusting a site.</span></footer>
-      </main>
-    </div>
-  );
-}
-
 function App() {
-  const [session, setSession] = useState(null);
-  const [authLoading, setAuthLoading] = useState(true);
-  const [authError, setAuthError] = useState("");
   const [url, setUrl] = useState("");
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [history, setHistory] = useState({ enabled: false, scans: [], note: "Checking your scan history..." });
+  const [history, setHistory] = useState({
+    enabled: false,
+    scans: [],
+    note: "Loading recent scans..."
+  });
 
-  useEffect(() => {
-    if (!supabase) {
-      setAuthLoading(false);
-      return undefined;
-    }
-
-    let active = true;
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (active) {
-        setSession(nextSession);
-        setAuthLoading(false);
-      }
-    });
-
-    supabase.auth.getSession()
-      .then(({ data, error: sessionError }) => {
-        if (!active) return;
-        if (sessionError) setAuthError(sessionError.message);
-        setSession(data.session);
-        setAuthLoading(false);
-      })
-      .catch((sessionError) => {
-        if (active) {
-          setAuthError(sessionError.message || "Could not load your sign-in session.");
-          setAuthLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-      subscription.unsubscribe();
-    };
-  }, []);
-
-  const loadHistory = async (accessToken) => {
+  const loadHistory = async () => {
     try {
-      const response = await fetch(`${API_BASE_URL}/api/history`, {
-        headers: { authorization: `Bearer ${accessToken}` }
-      });
+      const response = await fetch(`${API_BASE_URL}/api/history`);
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || data.note || "Could not load scan history.");
+      if (!response.ok) throw new Error(data.note || "Could not load recent scans.");
       setHistory(data);
     } catch (historyError) {
       setHistory({
         enabled: false,
         scans: [],
-        note: historyError.message || "Could not load your scan history."
+        note: historyError.message || "Could not load recent scans."
       });
     }
   };
 
   useEffect(() => {
-    if (!session?.access_token) {
-      setHistory({ enabled: false, scans: [], note: "Sign in to view your private scan history." });
-      return undefined;
-    }
-
-    let active = true;
-    const verifyAccount = async () => {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/me`, {
-          headers: { authorization: `Bearer ${session.access_token}` }
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "This account is not authorized.");
-        if (!active) return;
-        setAuthError("");
-        await loadHistory(session.access_token);
-      } catch (verificationError) {
-        if (!active) return;
-        setAuthError(verificationError.message || "Could not verify this account.");
-        if (supabase) await supabase.auth.signOut();
-      }
-    };
-    verifyAccount();
-    return () => { active = false; };
-  }, [session?.access_token]);
+    loadHistory();
+  }, []);
 
   const handleScan = async (event) => {
     event.preventDefault();
@@ -401,33 +86,18 @@ function App() {
     try {
       const response = await fetch(`${API_BASE_URL}/api/scan`, {
         method: "POST",
-        headers: {
-          "content-type": "application/json",
-          authorization: `Bearer ${session.access_token}`
-        },
+        headers: { "content-type": "application/json" },
         body: JSON.stringify({ url })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "The scan could not be completed.");
       setReport(data);
-      await loadHistory(session.access_token);
+      await loadHistory();
     } catch (scanError) {
       setError(scanError.message || "Could not reach the LinkGuard API.");
     } finally {
       setLoading(false);
     }
-  };
-
-  const handleSignOut = async () => {
-    if (!supabase) return;
-    const { error: signOutError } = await supabase.auth.signOut();
-    if (signOutError) {
-      setError(signOutError.message);
-      return;
-    }
-    setReport(null);
-    setError("");
-    setAuthError("");
   };
 
   const clearReport = () => {
@@ -437,19 +107,10 @@ function App() {
   };
   const scoreTone = report?.score >= 80 ? "" : report?.score >= 50 ? "amber" : "red";
 
-  if (authLoading) {
-    return <div className="page"><main><div className="loading-card"><LoaderCircle className="spin" /><span>Checking your sign-in...</span></div></main></div>;
-  }
-  if (!session) return <AuthScreen initialError={authError} />;
-
   return (
     <div className="page">
       <nav className="nav">
         <div className="brand"><span className="brand-icon"><Shield /></span><span>LinkGuard</span></div>
-        <div className="account-nav">
-          <span className="account-email">{session.user.email}</span>
-          <button className="ghost" onClick={handleSignOut}><LogOut size={15} /> Sign out</button>
-        </div>
       </nav>
 
       <main>
@@ -474,7 +135,7 @@ function App() {
                   {loading ? "Scanning..." : "Scan URL"}
                 </button>
               </form>
-              <div className="privacy-note"><LockKeyhole size={13} /> Submitting a URL to VirusTotal may share it with its security community. Do not scan private links.</div>
+              <div className="privacy-note"><AlertTriangle size={13} /> When MongoDB is connected, full URLs are stored and recent domains and scores are public. VirusTotal may also share submitted URLs. Do not scan private links.</div>
               {error && <div className="error" role="alert"><AlertTriangle size={17} />{error}</div>}
             </section>
             <section className="feature-grid">
@@ -533,12 +194,12 @@ function App() {
                 ) : <p className="muted">{report.virusTotal.note}</p>}
               </section>
             </div>
-            <p className="muted history-save-status">{report.history?.note}</p>
+            <p className="muted recent-scan-status">{report.history?.note}</p>
             <p className="disclaimer"><AlertTriangle size={15} />{report.disclaimer}</p>
           </section>
         )}
-        <ScanInsights history={history} />
-        <footer><span>LinkGuard · private account scan history</span><span>Use independent verification before trusting a site.</span></footer>
+        <RecentScans history={history} />
+        <footer><span>LinkGuard · shared MongoDB recent scans</span><span>Use independent verification before trusting a site.</span></footer>
       </main>
     </div>
   );
