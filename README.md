@@ -14,7 +14,7 @@ A student-project MVP built with React + Vite, Node.js + Express, VirusTotal API
 cd server
 npm install
 ```
-Copy `.env.example` to `.env` and add your VirusTotal key and optional MongoDB URI.
+Copy `.env.example` to `.env`. Configure your Supabase project URL, anon key, and the one allowed email. Add the VirusTotal key and MongoDB URI if those features are needed.
 ```bash
 npm run dev
 ```
@@ -26,6 +26,7 @@ cd client
 npm install
 npm run dev
 ```
+Copy `client/.env.example` to `client/.env` and set the same Supabase project URL and anon key.
 Open the Vite URL shown in the terminal (normally http://localhost:5173).
 
 For VS Code debugging, start both servers using the steps above, then select **Launch Chrome against localhost** in Run and Debug. The launch configuration targets Vite at `http://localhost:5173`; it does not start either server itself.
@@ -41,8 +42,10 @@ For VS Code debugging, start both servers using the steps above, then select **L
 ## 4. Public deployment (Render)
 - Push this project to a GitHub repository and create a Render Blueprint from `render.yaml`.
 - Add `VT_API_KEY` and a MongoDB Atlas `MONGODB_URI` as private Render environment variables. Do not use the local MongoDB URI for a public deployment.
+- Configure Supabase Email Auth, then set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `ALLOWED_EMAIL` in Render. The `VITE_` values are public client configuration; the server verifies each access token with Supabase.
+- Enable email/password sign-in and email confirmation in Supabase Auth. Set `https://linkguard-mfif.onrender.com` as the Site URL and allow `https://linkguard-mfif.onrender.com/login` as a redirect. Only the exact `ALLOWED_EMAIL` account may scan or read history.
 - The Render service builds and serves both the React app and API from one public URL.
-- Public scan history is disabled by default. Enabling `ENABLE_SCAN_HISTORY=true` makes scanned URLs visible to every visitor; do not enable it unless shared history is intended, and never submit private URLs.
+- Scan history is scoped by the authenticated Supabase user ID and is private to that account.
 - The local frontend continues to call `http://localhost:5000` in development. Production uses same-origin API requests.
 
 ## Important safety / accuracy notes

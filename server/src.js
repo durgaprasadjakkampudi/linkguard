@@ -23,9 +23,53 @@ app.use(express.json({ limit: "10kb" }));
 app.use(express.static(clientDist));
 
 const Scan = mongoose.model("Scan", new mongoose.Schema({
+  userId: { type: String, required: true },
+  userEmail: { type: String, required: true },
   url: String, domain: String, score: Number, verdict: String,
   flags: [String], vt: Object, domainAgeDays: Number, createdAt: { type: Date, default: Date.now }
 }));
+Scan.schema.index({ userId: 1, createdAt: -1 });
+
+async function requireAuthenticatedUser(req, res, next) {
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
+  const allowedEmail = process.env.ALLOWED_EMAIL?.trim().toLowerCase();
+  const token = req.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1];
+
+  if (!supabaseUrl || !supabaseAnonKey || !allowedEmail) {
+    return res.status(503).json({ error: "Authentication is not fully configured." });
+  }
+  if (!token) return res.status(401).json({ error: "Sign in to continue." });
+
+  try {
+    const response = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/user`, {
+      headers: { apikey: supabaseAnonKey, authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (response.status === 401 || response.status === 403) {
+      return res.status(401).json({ error: "Your session is invalid or expired. Sign in again." });
+    }
+    if (!response.ok) {
+      console.error("Supabase user verification failed:", response.status);
+      return res.status(503).json({ error: "Could not verify your account right now." });
+    }
+
+    const user = await response.json();
+    const email = String(user.email || "").trim().toLowerCase();
+    if (!user.id || !email || !user.email_confirmed_at) {
+      return res.status(403).json({ error: "Verify your email address before using LinkGuard." });
+    }
+    if (email !== allowedEmail) {
+      return res.status(403).json({ error: "This account is not authorized to use LinkGuard." });
+    }
+
+    req.user = { id: user.id, email };
+    next();
+  } catch (error) {
+    console.error("Supabase user verification unavailable:", error.name);
+    res.status(503).json({ error: "Could not verify your account right now." });
+  }
+}
 
 function normalizeAndValidate(input) {
   if (typeof input !== "string" || !input.trim()) throw new Error("Please enter a URL.");
@@ -184,7 +228,11 @@ app.get("/api/health", (_req, res) => res.json({
   }
 }));
 
-app.post("/api/scan", async (req, res) => {
+app.get("/api/auth/me", requireAuthenticatedUser, (req, res) => {
+  res.json({ user: { email: req.user.email } });
+});
+
+app.post("/api/scan", requireAuthenticatedUser, async (req, res) => {
   try {
     const parsed = normalizeAndValidate(req.body?.url);
     const { flags, heuristicRisk } = heuristicScan(parsed);
@@ -218,11 +266,19 @@ app.post("/api/scan", async (req, res) => {
     };
     if (historyEnabled && mongoose.connection.readyState === 1) {
       try {
-        await Scan.create({ url: report.url, domain: report.domain, score, verdict, flags, vt, domainAgeDays: domain.ageDays });
+        await Scan.create({
+          userId: req.user.id,
+          userEmail: req.user.email,
+          url: report.url,
+          domain: report.domain,
+          score,
+          verdict,
+          flags,
+          vt,
+          domainAgeDays: domain.ageDays
+        });
         history.saved = true;
-        history.note = process.env.NODE_ENV === "production"
-          ? "Saved to shared MongoDB history, visible to all visitors."
-          : "Saved to MongoDB history.";
+        history.note = "Saved to your private scan history.";
       } catch (error) {
         console.error("Failed to save scan history:", error.name);
         history.note = "Scan completed, but MongoDB could not save it.";
@@ -235,7 +291,7 @@ app.post("/api/scan", async (req, res) => {
   }
 });
 
-app.get("/api/history", async (_req, res) => {
+app.get("/api/history", requireAuthenticatedUser, async (req, res) => {
   if (!historyEnabled) {
     return res.json({
       enabled: false,
@@ -253,7 +309,11 @@ app.get("/api/history", async (_req, res) => {
     });
   }
   try {
-    const scans = await Scan.find().sort({ createdAt: -1 }).limit(20).lean();
+    const scans = await Scan.find({ userId: req.user.id })
+      .select("url domain score verdict flags vt domainAgeDays createdAt")
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .lean();
     res.json({ enabled: true, scans });
   } catch (error) {
     console.error("Failed to load scan history:", error.name);
