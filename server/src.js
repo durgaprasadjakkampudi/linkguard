@@ -5,12 +5,6 @@ import { URL, domainToASCII, fileURLToPath } from "node:url";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
 import { calculateScore, heuristicScan } from "./analysis.js";
-import {
-  getSupabaseConfig,
-  isEmailConfirmationError,
-  requestSupabase,
-  supabaseErrorMessage
-} from "./supabase.js";
 
 const serverRoot = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(serverRoot, ".env") });
@@ -22,107 +16,9 @@ const clientOrigins = [
   "http://127.0.0.1:5173",
   process.env.CLIENT_ORIGIN
 ].filter(Boolean);
-app.use(cors({ origin: clientOrigins, credentials: true }));
+app.use(cors({ origin: clientOrigins }));
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(clientDist));
-
-const accessCookieName = "linkguard_access";
-const refreshCookieName = "linkguard_refresh";
-const refreshCookieDurationMs = 30 * 24 * 60 * 60 * 1000;
-const sessionCookieOptions = {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "strict",
-    path: "/"
-};
-
-function getCookieValue(req, name) {
-  const cookie = req.headers.cookie?.split(";").map(part => part.trim())
-    .find(part => part.startsWith(`${name}=`));
-  if (!cookie) return "";
-  try {
-    return decodeURIComponent(cookie.slice(name.length + 1));
-  } catch {
-    return "";
-  }
-}
-
-function setSessionCookies(res, session) {
-  if (!session?.access_token || !session?.refresh_token) {
-    throw new Error("Supabase did not return a complete session.");
-  }
-  const accessDurationMs = Math.max(1, Number(session.expires_in) || 3600) * 1000;
-  res.cookie(accessCookieName, session.access_token, {
-    ...sessionCookieOptions,
-    maxAge: accessDurationMs
-  });
-  res.cookie(refreshCookieName, session.refresh_token, {
-    ...sessionCookieOptions,
-    maxAge: refreshCookieDurationMs
-  });
-}
-
-function clearSessionCookies(res) {
-  res.clearCookie(accessCookieName, sessionCookieOptions);
-  res.clearCookie(refreshCookieName, sessionCookieOptions);
-}
-
-function setAuthenticatedRequest(req, user, accessToken) {
-  if (!user?.id) return false;
-  req.userId = user.id;
-  req.userEmail = user.email || "";
-  req.supabaseAccessToken = accessToken;
-  return true;
-}
-
-async function requireAuth(req, res, next) {
-  if (!getSupabaseConfig()) {
-    return res.status(503).json({ error: accountServiceUnavailableMessage() });
-  }
-
-  const accessToken = getCookieValue(req, accessCookieName);
-  const refreshToken = getCookieValue(req, refreshCookieName);
-  try {
-    if (accessToken) {
-      const { response, payload } = await requestSupabase("/auth/v1/user", { accessToken });
-      if (response.ok && setAuthenticatedRequest(req, payload, accessToken)) return next();
-      if (response.status !== 401) {
-        console.error("Supabase session validation failed:", response.status);
-        return res.status(503).json({ error: "Could not validate your account session." });
-      }
-    }
-
-    if (!refreshToken) {
-      clearSessionCookies(res);
-      return res.status(401).json({ error: "Please sign in to continue." });
-    }
-
-    const { response, payload } = await requestSupabase("/auth/v1/token?grant_type=refresh_token", {
-      method: "POST",
-      body: { refresh_token: refreshToken }
-    });
-    if (response.ok && setAuthenticatedRequest(req, payload?.user, payload?.access_token)) {
-      setSessionCookies(res, payload);
-      return next();
-    }
-    clearSessionCookies(res);
-    if (response.status === 400 || response.status === 401) {
-      return res.status(401).json({ error: "Your session expired. Please sign in again." });
-    }
-    console.error("Supabase session refresh failed:", response.status);
-    return res.status(503).json({ error: "Could not refresh your account session." });
-  } catch (error) {
-    console.error("Failed to validate account session:", error.name);
-    return res.status(503).json({ error: "Could not validate your account session." });
-  }
-}
-
-function accountServiceUnavailableMessage(action = "Account service") {
-  if (!getSupabaseConfig()) {
-    return `${action} is not configured on this website yet. Please contact the site owner.`;
-  }
-  return "The account service is temporarily unavailable. Please try again later.";
-}
 
 function normalizeAndValidate(input) {
   if (typeof input !== "string" || !input.trim()) throw new Error("Please enter a URL.");
@@ -239,126 +135,10 @@ async function scanWithVirusTotal(url) {
 
 app.get("/api/health", (_req, res) => res.json({
   ok: true,
-  service: "LinkGuard API",
-  supabase: {
-    configured: Boolean(getSupabaseConfig())
-  }
+  service: "LinkGuard API"
 }));
 
-app.post("/api/auth/register", async (req, res) => {
-  if (!getSupabaseConfig()) {
-    return res.status(503).json({ error: accountServiceUnavailableMessage("Account creation") });
-  }
-  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-  const password = req.body?.password;
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
-    return res.status(400).json({ error: "Enter a valid email address." });
-  }
-  if (typeof password !== "string" || password.length < 12 || password.length > 128) {
-    return res.status(400).json({ error: "Password must be between 12 and 128 characters." });
-  }
-  try {
-    const { response, payload } = await requestSupabase("/auth/v1/signup", {
-      method: "POST",
-      body: { email, password }
-    });
-    if (!response.ok) {
-      const message = supabaseErrorMessage(payload, "Could not create your account.");
-      if (/already registered|already exists/i.test(message)) {
-        return res.status(409).json({ error: "An account with that email already exists." });
-      }
-      if (response.status >= 500 || response.status === 429) {
-        console.error("Supabase account creation failed:", response.status);
-        return res.status(response.status === 429 ? 429 : 503)
-          .json({ error: "Could not create your account. Please try again." });
-      }
-      return res.status(400).json({ error: message });
-    }
-
-    const session = payload?.session || payload;
-    const user = payload?.user || session?.user || payload;
-    const hasSession = Boolean(session?.access_token && session?.refresh_token);
-    if (hasSession) setSessionCookies(res, session);
-    const confirmationRequired = !hasSession;
-    res.status(201).json({
-      user: { email: user?.email || email },
-      confirmationRequired,
-      ...(confirmationRequired
-        ? { message: "Check your email to confirm your account, then sign in." }
-        : {})
-    });
-  } catch (error) {
-    console.error("Failed to create account through Supabase:", error.name);
-    res.status(503).json({ error: "Could not create your account. Please try again." });
-  }
-});
-
-app.post("/api/auth/login", async (req, res) => {
-  if (!getSupabaseConfig()) {
-    return res.status(503).json({ error: accountServiceUnavailableMessage("Sign-in") });
-  }
-  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
-  const password = req.body?.password;
-  if (!email || typeof password !== "string" || password.length > 128) {
-    return res.status(400).json({ error: "Enter your email and password." });
-  }
-
-  try {
-    const { response, payload } = await requestSupabase("/auth/v1/token?grant_type=password", {
-      method: "POST",
-      body: { email, password }
-    });
-    if (!response.ok) {
-      if (isEmailConfirmationError(payload)) {
-        return res.status(403).json({
-          error: "Confirm your email address using the link we sent before signing in."
-        });
-      }
-      if (response.status === 400 || response.status === 401) {
-        return res.status(401).json({ error: "Email or password is incorrect." });
-      }
-      console.error("Supabase sign-in failed:", response.status);
-      return res.status(response.status === 429 ? 429 : 503)
-        .json({ error: "Could not sign in. Please try again." });
-    }
-    if (!payload?.user?.email || !payload?.access_token || !payload?.refresh_token) {
-      console.error("Supabase sign-in returned an incomplete session.");
-      return res.status(503).json({ error: "Could not start your account session." });
-    }
-    setSessionCookies(res, payload);
-    res.json({ user: { email: payload.user.email } });
-  } catch (error) {
-    console.error("Failed to sign in through Supabase:", error.name);
-    res.status(503).json({ error: "Could not sign in. Please try again." });
-  }
-});
-
-app.get("/api/auth/me", requireAuth, (req, res) => {
-  res.json({ authenticated: true, user: { email: req.userEmail } });
-});
-
-app.post("/api/auth/logout", async (req, res) => {
-  const accessToken = getCookieValue(req, accessCookieName);
-  if (getSupabaseConfig() && accessToken) {
-    try {
-      const { response } = await requestSupabase("/auth/v1/logout", {
-        method: "POST",
-        accessToken
-      });
-      if (!response.ok && response.status !== 401) {
-        console.error("Supabase sign-out failed:", response.status);
-        return res.status(503).json({ error: "Could not end your account session." });
-      }
-    } catch (error) {
-      console.error("Failed to end Supabase session:", error.name);
-      return res.status(503).json({ error: "Could not end the account session." });
-    }
-  }
-  clearSessionCookies(res);
-  res.status(204).end();
-});
-
-app.post("/api/scan", requireAuth, async (req, res) => {
+app.post("/api/scan", async (req, res) => {
   try {
     const parsed = normalizeAndValidate(req.body?.url);
     const privateMode = req.body?.privateMode === true;
@@ -389,77 +169,9 @@ app.post("/api/scan", requireAuth, async (req, res) => {
       virusTotal: vt, scannedAt: new Date().toISOString(),
       disclaimer: "This score is an indicator, not a guarantee of safety. Only enter passwords or payment details on a site you independently trust."
     };
-    if (privateMode) {
-      report.history = { saved: false, note: "Private scan: the URL and scan result were not saved to Supabase." };
-    } else {
-      report.history = {
-        saved: false,
-        note: "Scan summary is being saved to your private Supabase history."
-      };
-      try {
-        const { response, payload } = await requestSupabase("/rest/v1/scan_history", {
-          method: "POST",
-          accessToken: req.supabaseAccessToken,
-          body: {
-            user_id: req.userId,
-            domain: report.domain,
-            score,
-            verdict
-          },
-          headers: { Prefer: "return=minimal" }
-        });
-        if (!response.ok) {
-          throw new Error(supabaseErrorMessage(payload, "Supabase rejected scan history."));
-        }
-        report.history.saved = true;
-        report.history.note = "Saved to your private Supabase recent-scans history.";
-      } catch (error) {
-        console.error("Failed to save recent scan to Supabase:", error.name);
-        report.history.note = "Scan completed, but Supabase could not save it to your history.";
-      }
-    }
     res.json(report);
   } catch (error) {
     res.status(400).json({ error: error.message || "Unable to scan this URL." });
-  }
-});
-
-app.get("/api/history", requireAuth, async (req, res) => {
-  try {
-    const query = new URLSearchParams({
-      select: "id,domain,score,verdict,created_at",
-      user_id: `eq.${req.userId}`,
-      order: "created_at.desc",
-      limit: "20"
-    });
-    const { response, payload } = await requestSupabase(
-      `/rest/v1/scan_history?${query}`,
-      { accessToken: req.supabaseAccessToken }
-    );
-    if (!response.ok) {
-      console.error("Supabase recent-scan lookup failed:", response.status);
-      return res.status(503).json({
-        enabled: false,
-        scans: [],
-        note: "Supabase could not load recent scans."
-      });
-    }
-    if (!Array.isArray(payload)) throw new Error("Supabase returned an invalid scan-history response.");
-    const scans = payload.map(scan => ({
-      _id: scan.id,
-      domain: scan.domain,
-      score: scan.score,
-      verdict: scan.verdict,
-      createdAt: scan.created_at
-    }));
-    res.json({ enabled: true, scans });
-  } catch (error) {
-    console.error("Failed to load recent scans from Supabase:", error.name);
-    res.status(503).json({
-      enabled: false,
-      scans: [],
-      note: "Supabase could not load recent scans."
-    });
   }
 });
 
@@ -471,4 +183,8 @@ app.get("*", (req, res, next) => {
 });
 
 const port = process.env.PORT || 5000;
-app.listen(port, () => console.log(`LinkGuard API running at http://localhost:${port}`));
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  app.listen(port, () => console.log(`LinkGuard API running at http://localhost:${port}`));
+}
+
+export default app;

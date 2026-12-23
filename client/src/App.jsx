@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import {
   AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink, LoaderCircle,
   Search, Shield, ShieldAlert
@@ -19,142 +19,12 @@ function explainDetection(label) {
   return "This is the engine's own detection label; consult its classification for the exact meaning.";
 }
 
-function RecentScans({ history }) {
-  const scans = Array.isArray(history.scans) ? history.scans : [];
-
-  return (
-    <section className="panel recent-scans">
-      <h2>Recent scans</h2>
-      <p className="muted">Only your account can access these scan summaries. Full URLs are not stored in scan history.</p>
-      {!history.enabled ? (
-        <p className="muted">{history.note}</p>
-      ) : scans.length ? (
-        <div className="recent-scan-list">
-          {scans.map((scan) => (
-            <div className="recent-scan-row" key={scan._id}>
-              <strong>{scan.domain}</strong>
-              <span className="recent-scan-verdict">{scan.verdict}</span>
-              <span>{scan.score}/100</span>
-              <small>{new Date(scan.createdAt).toLocaleString()}</small>
-            </div>
-          ))}
-        </div>
-      ) : <p className="muted">No scans have been saved yet.</p>}
-    </section>
-  );
-}
-
 function App() {
   const [url, setUrl] = useState("");
   const [privateScan, setPrivateScan] = useState(false);
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [authUser, setAuthUser] = useState(null);
-  const [authChecked, setAuthChecked] = useState(false);
-  const [authMode, setAuthMode] = useState("login");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authError, setAuthError] = useState("");
-  const [authNotice, setAuthNotice] = useState("");
-  const [authLoading, setAuthLoading] = useState(false);
-  const [history, setHistory] = useState({
-    enabled: false,
-    scans: [],
-    note: "Loading recent scans..."
-  });
-
-  const loadHistory = async () => {
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/history`, { credentials: "include" });
-      const data = await response.json();
-      if (response.status === 401) {
-        setAuthUser(null);
-        setReport(null);
-        setUrl("");
-        throw new Error("Your session expired. Please sign in again.");
-      }
-      if (!response.ok) throw new Error(data.note || "Could not load recent scans.");
-      setHistory(data);
-    } catch (historyError) {
-      setHistory({
-        enabled: false,
-        scans: [],
-        note: historyError.message || "Could not load recent scans."
-      });
-    }
-  };
-
-  useEffect(() => {
-    let active = true;
-    const checkSession = async () => {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/auth/me`, { credentials: "include" });
-        if (response.status === 401) return;
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || "Could not check your account.");
-        if (active) {
-          setAuthUser(data.user);
-          await loadHistory();
-        }
-      } catch (sessionError) {
-        if (active) setAuthError(sessionError.message || "Could not connect to the account service.");
-      } finally {
-        if (active) setAuthChecked(true);
-      }
-    };
-    checkSession();
-    return () => { active = false; };
-  }, []);
-
-  const handleAuth = async (event) => {
-    event.preventDefault();
-    setAuthError("");
-    setAuthNotice("");
-    setAuthLoading(true);
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/${authMode}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ email, password })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not authenticate.");
-      if (data.confirmationRequired) {
-        setPassword("");
-        setAuthNotice(data.message || "Check your email to confirm your account, then sign in.");
-        return;
-      }
-      setAuthUser(data.user);
-      setPassword("");
-      await loadHistory();
-    } catch (authRequestError) {
-      setAuthError(authRequestError.message || "Could not connect to the account service.");
-    } finally {
-      setAuthLoading(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    setAuthError("");
-    try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/logout`, {
-        method: "POST",
-        credentials: "include"
-      });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Could not sign out.");
-      }
-      setAuthUser(null);
-      setReport(null);
-      setUrl("");
-      setHistory({ enabled: false, scans: [], note: "Sign in to load your private recent scans." });
-    } catch (logoutError) {
-      setAuthError(logoutError.message || "Could not sign out.");
-    }
-  };
 
   const handleScan = async (event) => {
     event.preventDefault();
@@ -170,14 +40,11 @@ function App() {
       const response = await fetch(`${API_BASE_URL}/api/scan`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        credentials: "include",
         body: JSON.stringify({ url, privateMode: privateScan })
       });
       const data = await response.json();
-      if (response.status === 401) setAuthUser(null);
       if (!response.ok) throw new Error(data.error || "The scan could not be completed.");
       setReport(data);
-      await loadHistory();
     } catch (scanError) {
       setError(scanError.message || "Could not reach the LinkGuard API.");
     } finally {
@@ -196,35 +63,16 @@ function App() {
     <div className="page">
       <nav className="nav">
         <div className="brand"><span className="brand-icon"><Shield /></span><span>LinkGuard</span></div>
-        {authUser && <div className="nav-account"><span>{authUser.email}</span><button className="ghost" onClick={handleLogout}>Sign out</button></div>}
+        <span className="nav-tag">NO ACCOUNT REQUIRED</span>
       </nav>
 
       <main>
-        {!authChecked ? (
-          <div className="loading-card"><LoaderCircle className="spin" size={28} /><span>Checking your private account session...</span></div>
-        ) : !authUser ? (
-          <section className="hero auth-hero">
-            <div className="eyebrow"><span className="pulse" /> PRIVATE URL SAFETY SCANNER</div>
-            <h1>Your scans.<br /><span>Your account.</span></h1>
-            <p className="sub">{authMode === "login" ? "Sign in to scan links and view your private recent-scan history." : "Create an account with your email and a password of at least 12 characters. Your scan history will be private to your account."}</p>
-            <form className="auth-form panel" onSubmit={handleAuth}>
-              <label>Email address<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-              <label>Password<input type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} minLength={authMode === "register" ? 12 : undefined} maxLength={128} required /></label>
-              <button type="submit" disabled={authLoading}>{authLoading ? <LoaderCircle className="spin" size={17} /> : <Shield size={17} />}{authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create private account"}</button>
-              <button type="button" className="auth-toggle" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); setAuthNotice(""); }}>
-                {authMode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
-              </button>
-            </form>
-            {authError && <div className="error" role="alert"><AlertTriangle size={17} />{authError}</div>}
-            {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
-            <p className="privacy-note"><Shield size={13} /> Scan summaries are private to your account. Full URLs are not saved to Supabase history.</p>
-          </section>
-        ) : !report ? (
+        {!report ? (
           <>
             <section className="hero">
               <div className="eyebrow"><span className="pulse" /> URL SAFETY SCANNER</div>
               <h1>Check before<br /><span>you click.</span></h1>
-              <p className="sub">Check suspicious links against URL patterns, domain registration data, and VirusTotal threat intelligence.</p>
+              <p className="sub">No account or sign-in required. Check links against URL patterns, domain registration data, and VirusTotal threat intelligence. Scan results are not saved.</p>
               <form className="scan-form" onSubmit={handleScan}>
                 <Search className="input-icon" size={18} />
                 <input
@@ -242,13 +90,13 @@ function App() {
               </form>
               <label className="private-scan-toggle">
                 <input type="checkbox" checked={privateScan} onChange={(event) => setPrivateScan(event.target.checked)} disabled={loading} />
-                <span><strong>Private scan</strong> Skip RDAP and VirusTotal; don’t save this scan to Supabase.</span>
+                <span><strong>Private scan</strong> Run URL-pattern checks only; skip RDAP and VirusTotal.</span>
               </label>
               <div className="privacy-note">
                 <AlertTriangle size={13} />
                 {privateScan
-                  ? "Private mode sends the URL to the LinkGuard server for heuristic checks only. It is not sent to RDAP or VirusTotal and is not saved. Use HTTPS for sensitive URLs."
-                  : "Standard mode may send the URL to VirusTotal and the domain to RDAP. Only a scan summary is saved to your private history."}
+                  ? "Private mode sends the URL to the LinkGuard server for heuristic checks only. It is not sent to RDAP or VirusTotal. Use HTTPS for sensitive URLs."
+                  : "Standard mode may send the URL to VirusTotal and the domain to RDAP. Scan results are not saved."}
               </div>
               {error && <div className="error" role="alert"><AlertTriangle size={17} />{error}</div>}
             </section>
@@ -313,12 +161,10 @@ function App() {
                 ) : <p className="muted">{report.virusTotal.note}</p>}
               </section>
             </div>
-            <p className="muted recent-scan-status">{report.history?.note}</p>
             <p className="disclaimer"><AlertTriangle size={15} />{report.disclaimer}</p>
           </section>
         )}
-        {authUser && <RecentScans history={history} />}
-        <footer><span>LinkGuard · private account scan history</span><span>Use independent verification before trusting a site.</span></footer>
+        <footer><span>LinkGuard · no account or history required</span><span>Use independent verification before trusting a site.</span></footer>
       </main>
     </div>
   );
