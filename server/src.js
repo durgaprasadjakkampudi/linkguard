@@ -2,9 +2,12 @@ import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
 import mongoose from "mongoose";
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { URL, domainToASCII, fileURLToPath } from "node:url";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
+import { promisify } from "node:util";
+import { calculateScore, heuristicScan } from "./analysis.js";
 
 const serverRoot = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(serverRoot, ".env") });
@@ -16,19 +19,91 @@ const clientOrigins = [
   "http://127.0.0.1:5173",
   process.env.CLIENT_ORIGIN
 ].filter(Boolean);
-app.use(cors({ origin: clientOrigins }));
+app.use(cors({ origin: clientOrigins, credentials: true }));
 app.use(express.json({ limit: "10kb" }));
 app.use(express.static(clientDist));
 
+const scryptAsync = promisify(scrypt);
+const sessionCookieName = "linkguard_session";
+const sessionDurationMs = 7 * 24 * 60 * 60 * 1000;
+const User = mongoose.model("User", new mongoose.Schema({
+  email: { type: String, required: true, unique: true, trim: true, lowercase: true },
+  passwordSalt: { type: String, required: true },
+  passwordHash: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now }
+}));
+const Session = mongoose.model("Session", new mongoose.Schema({
+  tokenHash: { type: String, required: true, unique: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  expiresAt: { type: Date, required: true }
+}));
+Session.schema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 const Scan = mongoose.model("Scan", new mongoose.Schema({
-  url: { type: String, required: true },
+  userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   domain: { type: String, required: true },
   score: { type: Number, required: true },
   verdict: { type: String, required: true },
-  shared: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now }
 }));
-Scan.schema.index({ createdAt: -1 });
+Scan.schema.index({ userId: 1, createdAt: -1 });
+
+function hashToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function getSessionToken(req) {
+  const cookie = req.headers.cookie?.split(";").map(part => part.trim())
+    .find(part => part.startsWith(`${sessionCookieName}=`));
+  return cookie?.slice(sessionCookieName.length + 1) || "";
+}
+
+function setSessionCookie(res, token) {
+  res.cookie(sessionCookieName, token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/",
+    maxAge: sessionDurationMs
+  });
+}
+
+async function createSession(userId, res) {
+  const token = randomBytes(32).toString("hex");
+  await Session.create({
+    tokenHash: hashToken(token),
+    userId,
+    expiresAt: new Date(Date.now() + sessionDurationMs)
+  });
+  setSessionCookie(res, token);
+}
+
+async function requireAuth(req, res, next) {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ error: "Private accounts are unavailable because MongoDB is not connected." });
+  }
+  const token = getSessionToken(req);
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return res.status(401).json({ error: "Please sign in to continue." });
+  }
+  try {
+    const session = await Session.findOne({
+      tokenHash: hashToken(token),
+      expiresAt: { $gt: new Date() }
+    }).populate("userId", "email").lean();
+    if (!session?.userId) return res.status(401).json({ error: "Please sign in to continue." });
+    req.userId = session.userId._id;
+    req.userEmail = session.userId.email;
+    next();
+  } catch (error) {
+    console.error("Failed to validate account session:", error.name);
+    res.status(503).json({ error: "Could not validate your account session." });
+  }
+}
+
+async function hashPassword(password, salt) {
+  const hash = await scryptAsync(password, salt, 64);
+  return Buffer.from(hash).toString("hex");
+}
 
 function normalizeAndValidate(input) {
   if (typeof input !== "string" || !input.trim()) throw new Error("Please enter a URL.");
@@ -44,43 +119,9 @@ function normalizeAndValidate(input) {
   return parsed;
 }
 
-function heuristicScan(parsed) {
-  const flags = [];
-  let risk = 0;
-  const host = parsed.hostname;
-  const labels = host.split(".");
-  if (net.isIP(host)) { flags.push("The URL uses an IP address instead of a normal domain."); risk += 25; }
-  if (host.includes("xn--")) { flags.push("The domain contains punycode, which can be used in look-alike domains."); risk += 15; }
-  if (host.split(".").length > 4) { flags.push("The URL contains an unusually deep subdomain structure."); risk += 8; }
-  if (parsed.protocol !== "https:") { flags.push("The URL does not use HTTPS."); risk += 12; }
-  if (parsed.href.length > 120) { flags.push("The URL is unusually long."); risk += 8; }
-  if (/@|%40/.test(parsed.href)) { flags.push("The URL contains an @ symbol that may disguise the actual destination."); risk += 18; }
-  if (/(login|verify|update|secure|account|password|wallet|bank)/i.test(parsed.href)) {
-    flags.push("The URL contains words commonly used in credential-baiting links. This is a signal, not proof.");
-    risk += 8;
-  }
-  if (/(bit\\.ly|tinyurl\\.com|t\\.co|goo\\.gl|is\\.gd)/i.test(host)) {
-    flags.push("The URL uses a link-shortening service, so the final destination is not visible here.");
-    risk += 10;
-  }
-  const riskyTlds = [".xyz", ".top", ".click", ".link", ".work", ".support"];
-  if (riskyTlds.some(tld => host.endsWith(tld))) {
-    flags.push("The domain uses a TLD that warrants extra caution; TLD alone does not prove maliciousness.");
-    risk += 10;
-  }
-  const brandLike = ["google", "paypal", "microsoft", "amazon", "facebook", "instagram"];
-  const firstLabel = labels[0] || "";
-  const lookalike = brandLike.find(b => firstLabel.includes(b) && firstLabel !== b && !firstLabel.endsWith(b));
-  if (lookalike) {
-    flags.push(`The hostname may imitate the brand name "${lookalike}". Verify the exact registered domain.`);
-    risk += 20;
-  }
-  if (flags.length === 0) flags.push("No obvious URL-pattern warning was detected by the basic heuristic checks.");
-  return { flags, heuristicRisk: Math.min(65, risk) };
-}
-
 async function getDomainAge(domain) {
-  if (net.isIP(domain)) return { ageDays: null, createdAt: null, note: "IP address: domain registration age is not applicable." };
+  const ipHost = domain.startsWith("[") && domain.endsWith("]") ? domain.slice(1, -1) : domain;
+  if (net.isIP(ipHost)) return { ageDays: null, createdAt: null, note: "IP address: domain registration age is not applicable." };
   try {
     const response = await fetch(`https://rdap.org/domain/${encodeURIComponent(domain)}`, {
       headers: { accept: "application/rdap+json, application/json" },
@@ -137,6 +178,16 @@ async function scanWithVirusTotal(url) {
       const attrs = json?.data?.attributes;
       if (attrs?.status === "completed") {
         const stats = attrs.stats || {};
+        const classifiedEngines = ["malicious", "suspicious", "harmless", "undetected"]
+          .reduce((sum, category) => sum + (Number(stats[category]) || 0), 0);
+        if (classifiedEngines === 0) {
+          return {
+            configured: true,
+            available: false,
+            status: "completed",
+            note: "VirusTotal returned no engine classifications; no reputation signal is available."
+          };
+        }
         const detections = Object.entries(attrs.results || {})
           .filter(([, engine]) => ["malicious", "suspicious"].includes(engine?.category))
           .map(([engine, result]) => ({
@@ -167,16 +218,6 @@ async function scanWithVirusTotal(url) {
   }
 }
 
-function calculateScore(heuristicRisk, domainAgeDays, vt) {
-  let risk = heuristicRisk;
-  if (domainAgeDays !== null && domainAgeDays < 30) risk += 15;
-  if (vt?.available && vt.status === "completed") {
-    const total = vt.malicious + vt.suspicious + vt.harmless + vt.undetected;
-    if (total > 0) risk += Math.min(70, (vt.malicious / total) * 100 * 0.7 + (vt.suspicious / total) * 100 * 0.3);
-  }
-  return Math.max(0, Math.min(100, Math.round(100 - risk)));
-}
-
 app.get("/api/health", (_req, res) => res.json({
   ok: true,
   service: "LinkGuard API",
@@ -186,52 +227,131 @@ app.get("/api/health", (_req, res) => res.json({
   }
 }));
 
-app.post("/api/scan", async (req, res) => {
+app.post("/api/auth/register", async (req, res) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ error: "MongoDB must be connected before accounts can be created." });
+  }
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  const password = req.body?.password;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ error: "Enter a valid email address." });
+  }
+  if (typeof password !== "string" || password.length < 12 || password.length > 128) {
+    return res.status(400).json({ error: "Password must be between 12 and 128 characters." });
+  }
+  try {
+    const passwordSalt = randomBytes(16).toString("hex");
+    const passwordHash = await hashPassword(password, passwordSalt);
+    const user = await User.create({ email, passwordSalt, passwordHash });
+    await createSession(user._id, res);
+    res.status(201).json({ user: { email: user.email } });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ error: "An account with that email already exists." });
+    console.error("Failed to create account:", error.name);
+    res.status(503).json({ error: "Could not create your account. Please try again." });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ error: "MongoDB must be connected before signing in." });
+  }
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  const password = req.body?.password;
+  if (!email || typeof password !== "string" || password.length > 128) {
+    return res.status(400).json({ error: "Enter your email and password." });
+  }
+
+  try {
+    const user = await User.findOne({ email }).select("email passwordSalt passwordHash");
+    const salt = user?.passwordSalt || "00000000000000000000000000000000";
+    const candidateHash = await hashPassword(password, salt);
+    const matches = user && timingSafeEqual(
+      Buffer.from(candidateHash, "hex"),
+      Buffer.from(user.passwordHash, "hex")
+    );
+    if (!matches) return res.status(401).json({ error: "Email or password is incorrect." });
+    await createSession(user._id, res);
+    res.json({ user: { email: user.email } });
+  } catch (error) {
+    console.error("Failed to sign in:", error.name);
+    res.status(503).json({ error: "Could not sign in. Please try again." });
+  }
+});
+
+app.get("/api/auth/me", requireAuth, (req, res) => {
+  res.json({ authenticated: true, user: { email: req.userEmail } });
+});
+
+app.post("/api/auth/logout", async (req, res) => {
+  const token = getSessionToken(req);
+  if (mongoose.connection.readyState === 1 && /^[a-f0-9]{64}$/.test(token)) {
+    try {
+      await Session.deleteOne({ tokenHash: hashToken(token) });
+    } catch (error) {
+      console.error("Failed to remove account session:", error.name);
+      return res.status(503).json({ error: "Could not end the account session." });
+    }
+  }
+  res.clearCookie(sessionCookieName, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "strict",
+    path: "/"
+  });
+  res.status(204).end();
+});
+
+app.post("/api/scan", requireAuth, async (req, res) => {
   try {
     const parsed = normalizeAndValidate(req.body?.url);
+    const privateMode = req.body?.privateMode === true;
     const { flags, heuristicRisk } = heuristicScan(parsed);
-    const [domain, vt] = await Promise.all([
-      getDomainAge(parsed.hostname),
-      scanWithVirusTotal(parsed.href)
-    ]);
+    const [domain, vt] = privateMode
+      ? [
+          { ageDays: null, createdAt: null, note: "RDAP lookup skipped in private mode; no external domain request was made." },
+          { configured: Boolean(process.env.VT_API_KEY), available: false, note: "VirusTotal lookup skipped in private mode; the URL was not submitted." }
+        ]
+      : await Promise.all([
+          getDomainAge(parsed.hostname),
+          scanWithVirusTotal(parsed.href)
+        ]);
     if (domain.ageDays !== null && domain.ageDays < 30) flags.push(domain.note);
     if (vt.available && vt.malicious > 0) flags.push(`${vt.malicious} VirusTotal engine(s) marked this URL malicious.`);
     if (vt.available && vt.suspicious > 0) flags.push(`${vt.suspicious} VirusTotal engine(s) marked this URL suspicious.`);
     if (vt.available && vt.detections.length === 0) flags.push("VirusTotal returned no malicious or suspicious engine detections; this does not prove the URL is safe.");
-    if (!vt.available) flags.push(vt.note);
+    if (!vt.available && !privateMode) flags.push(vt.note);
 
     const score = calculateScore(heuristicRisk, domain.ageDays, vt);
     const verdict = score >= 80 ? "Lower risk indicators — still verify before opening" :
       score >= 50 ? "Some risk indicators — avoid entering personal information" : "High risk indicators — do not open";
     const report = {
       url: parsed.href, domain: parsed.hostname, protocol: parsed.protocol.replace(":", ""),
+      privateMode,
       score, verdict, flags, domainAgeDays: domain.ageDays,
       domainCreatedAt: domain.createdAt, domainNote: domain.note,
       virusTotal: vt, scannedAt: new Date().toISOString(),
-      disclaimer: "This score is an indicator, not a guarantee. Never enter passwords or payment details on a site you do not independently trust."
+      disclaimer: "This score is an indicator, not a guarantee of safety. Only enter passwords or payment details on a site you independently trust."
     };
-    report.history = {
-      saved: false,
-      note: mongoose.connection.readyState === 1
-        ? "MongoDB is saving this scan to the shared recent-scans history."
-        : process.env.MONGODB_URI
-        ? "Scan completed, but MongoDB is not connected; it was not saved."
-        : "Scan completed, but MongoDB is not configured; it was not saved."
-    };
-    if (mongoose.connection.readyState === 1) {
+    if (privateMode) {
+      report.history = { saved: false, note: "Private scan: the URL and scan result were not saved to MongoDB." };
+    } else {
+      report.history = {
+        saved: false,
+        note: "Scan summary is being saved to your private MongoDB history."
+      };
       try {
         await Scan.create({
-          url: report.url,
+          userId: req.userId,
           domain: report.domain,
           score,
-          verdict,
-          shared: true
+          verdict
         });
         report.history.saved = true;
-        report.history.note = "Saved to the shared MongoDB recent-scans history.";
+        report.history.note = "Saved to your private MongoDB recent-scans history.";
       } catch (error) {
         console.error("Failed to save recent scan:", error.name);
-        report.history.note = "Scan completed, but MongoDB could not save it.";
+        report.history.note = "Scan completed, but MongoDB could not save it to your history.";
       }
     }
     res.json(report);
@@ -240,7 +360,7 @@ app.post("/api/scan", async (req, res) => {
   }
 });
 
-app.get("/api/history", async (_req, res) => {
+app.get("/api/history", requireAuth, async (req, res) => {
   if (mongoose.connection.readyState !== 1) {
     return res.json({
       enabled: false,
@@ -252,7 +372,7 @@ app.get("/api/history", async (_req, res) => {
   }
 
   try {
-    const scans = await Scan.find({ shared: true })
+    const scans = await Scan.find({ userId: req.userId })
       .select("domain score verdict createdAt")
       .sort({ createdAt: -1 })
       .limit(20)

@@ -1,20 +1,20 @@
-# LinkGuard – AI Powered URL Safety Scanner
+# LinkGuard – URL Safety Scanner
 
-A student-project MVP built with React + Vite, Node.js + Express, VirusTotal API v3, RDAP domain registration lookup, and MongoDB recent scans. Email sign-in is disabled.
+A student-project MVP built with React + Vite, Node.js + Express, VirusTotal API v3, RDAP domain registration lookup, and MongoDB-backed private accounts and scan history.
 
 ## Requirements
 - Node.js 20.19+
 - VS Code
 - Internet connection
 - VirusTotal Community API key (optional; without it, heuristic + RDAP checks still work)
-- MongoDB local or Atlas URI (optional; without it, scans still work but are not saved)
+- MongoDB local or Atlas URI (required for account sign-in, scanning, and private scan history)
 
 ## 1. Backend setup
 ```bash
 cd server
 npm install
 ```
-Copy `.env.example` to `.env`. Add a MongoDB URI for shared scan history and a VirusTotal API key if you want engine verdicts. Both features are optional.
+Copy `.env.example` to `.env` and set `MONGODB_URI`. Users can create accounts with their own email and password. Add a VirusTotal API key if you want engine verdicts; VirusTotal is optional.
 ```bash
 npm run dev
 ```
@@ -31,34 +31,35 @@ Open the Vite URL shown in the terminal (normally http://localhost:5173).
 For VS Code debugging, start both servers using the steps above, then select **Launch Chrome against localhost** in Run and Debug. The launch configuration targets Vite at `http://localhost:5173`; it does not start either server itself.
 
 ## 3. API connections
-- React calls `POST http://localhost:5000/api/scan`.
-- Express validates the URL, runs local heuristic checks, queries RDAP for registration events, and (if configured) submits the URL to VirusTotal.
+- React uses cookie-backed sessions for `/api/auth/register`, `/api/auth/login`, and `/api/auth/logout`; registration accepts an email and a password of at least 12 characters.
+- Authenticated React sessions call `POST http://localhost:5000/api/scan` and `GET http://localhost:5000/api/history`.
+- Express validates the URL and runs heuristic checks. Standard scans query RDAP and may submit the URL to VirusTotal; enable **Private scan** to skip both external services and avoid saving a history record.
 - VirusTotal URL scan: `POST https://www.virustotal.com/api/v3/urls`; analysis status: `GET /api/v3/analyses/{id}`.
 - Completed VirusTotal reports include the counts and malicious/suspicious engine labels returned for that submitted scan. Labels are scanner verdicts, not an attack timeline or proof of how a compromise happened.
 - RDAP lookup: `https://rdap.org/domain/{domain}`.
-- MongoDB stores scan results when `MONGODB_URI` is configured and reachable. The app displays the latest 20 saved scans to all visitors; full submitted URLs are stored, while the public list shows only domains, scores, and dates.
+- MongoDB stores each scan summary against its signed-in account. Each account sees only its own latest 20 domains, scores, verdicts, and dates. Full URLs and query strings are not stored in scan history.
 
 ## 4. Public deployment (Render)
 - Push this project to a GitHub repository and create a Render Blueprint from `render.yaml`.
-- Add `VT_API_KEY` and `MONGODB_URI` as private Render environment variables for VirusTotal scans and shared scan history. Without `MONGODB_URI`, scans still work but are not saved.
+- Add `MONGODB_URI` as a private Render environment variable. Add `VT_API_KEY` if VirusTotal engine verdicts are desired.
 - The Render service builds and serves both the React app and API from one public URL.
-- The app is public and does not require email sign-in. Recent scan history is shared among visitors when MongoDB is configured.
+- The app URL is reachable publicly. Anyone can create an account with their own email and password; scanning and history require sign-in, and scan histories are isolated by account.
 - The local frontend continues to call `http://localhost:5000` in development. Production uses same-origin API requests.
 
 ## Important safety / accuracy notes
-1. Full scanned URLs are saved in MongoDB, and submitted indicators may be shared by VirusTotal. Do not scan confidential, private, or personal URLs.
-2. The app does NOT open the submitted URL. It only sends it to the configured reputation service.
-3. A score is a heuristic indicator, not a guarantee or a probability. A 100 score does not prove a website is safe; a 0 score does not prove maliciousness.
+1. Private scan mode skips RDAP, VirusTotal, and MongoDB history, but the LinkGuard server still receives the URL to analyze it. Use HTTPS for sensitive URLs. Standard scans may send the URL to configured VirusTotal and the domain to RDAP; full URLs are not stored in MongoDB history.
+2. The app does NOT open the submitted URL. Standard scans may send it to configured reputation services; private scans use heuristic checks only.
+3. Higher scores mean fewer signals were found by the available checks; scores are not probabilities or guarantees. A 100 does not prove a site is safe, and a 0 does not prove maliciousness.
 4. RDAP is the modern replacement for WHOIS. Some registries redact or omit creation dates, so domain age may show as unavailable.
-5. The public scan API has no authentication. Add rate limiting and abuse controls before relying on it for a high-traffic deployment. Never expose API keys in React.
-6. The displayed score is an indicator derived from heuristics, domain age, and VirusTotal counts; it is not a measured accuracy percentage, probability, or proof of safety.
+5. Account registration and login endpoints are reachable publicly; scanning and history require a valid account session. Keep API keys in backend environment variables, never in React.
+6. The displayed indicator combines heuristics with available domain-age and completed VirusTotal data. Private scans use URL-pattern heuristics only; unavailable or pending checks are not a clean verdict.
 7. This MVP does not claim to be a trained AI model. It implements explainable heuristic analysis plus external threat intelligence. You can describe it as an AI-assisted/heuristic URL scanner, not as a custom-trained ML model.
 
 ## Demo test
 Use `https://example.com` as a benign format test. Do not visit suspicious links to test them. Use the VirusTotal website's documented harmless test resources if your supervisor requires a threat-positive test, and follow its current terms.
 
 ## Troubleshooting
-- `MongoDB not configured`: set `MONGODB_URI` in `server/.env` or Render. Scans still run, but are not saved.
+- MongoDB unavailable: set `MONGODB_URI` in `server/.env` or Render and verify that the database is reachable. Accounts, scans, and recent history require MongoDB.
 - `VirusTotal not configured`: set `VT_API_KEY` in `server/.env`, restart backend.
 - `429`: wait before retrying; respect VirusTotal's quota.
 - RDAP unavailable: the report will show domain age as unknown, not assume it is new.
