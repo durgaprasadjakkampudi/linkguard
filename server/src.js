@@ -79,7 +79,7 @@ async function createSession(userId, res) {
 
 async function requireAuth(req, res, next) {
   if (mongoose.connection.readyState !== 1) {
-    return res.status(503).json({ error: "Private accounts are unavailable because MongoDB is not connected." });
+    return res.status(503).json({ error: accountServiceUnavailableMessage() });
   }
   const token = getSessionToken(req);
   if (!/^[a-f0-9]{64}$/.test(token)) {
@@ -103,6 +103,16 @@ async function requireAuth(req, res, next) {
 async function hashPassword(password, salt) {
   const hash = await scryptAsync(password, salt, 64);
   return Buffer.from(hash).toString("hex");
+}
+
+function accountServiceUnavailableMessage(action = "Account service") {
+  if (!process.env.MONGODB_URI) {
+    return `${action} is not configured on this website yet. Please contact the site owner.`;
+  }
+  if (mongoose.connection.readyState === 2) {
+    return "The account service is connecting. Please try again in a few seconds.";
+  }
+  return "The account service is temporarily unavailable. Please try again later.";
 }
 
 function normalizeAndValidate(input) {
@@ -229,7 +239,7 @@ app.get("/api/health", (_req, res) => res.json({
 
 app.post("/api/auth/register", async (req, res) => {
   if (mongoose.connection.readyState !== 1) {
-    return res.status(503).json({ error: "MongoDB must be connected before accounts can be created." });
+    return res.status(503).json({ error: accountServiceUnavailableMessage("Account creation") });
   }
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = req.body?.password;
@@ -254,7 +264,7 @@ app.post("/api/auth/register", async (req, res) => {
 
 app.post("/api/auth/login", async (req, res) => {
   if (mongoose.connection.readyState !== 1) {
-    return res.status(503).json({ error: "MongoDB must be connected before signing in." });
+    return res.status(503).json({ error: accountServiceUnavailableMessage("Sign-in") });
   }
   const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = req.body?.password;
