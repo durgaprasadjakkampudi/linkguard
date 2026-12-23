@@ -5,7 +5,12 @@ import { URL, domainToASCII, fileURLToPath } from "node:url";
 import net from "node:net";
 import { dirname, resolve } from "node:path";
 import { calculateScore, heuristicScan } from "./analysis.js";
-import { getSupabaseConfig, requestSupabase, supabaseErrorMessage } from "./supabase.js";
+import {
+  getSupabaseConfig,
+  isEmailConfirmationError,
+  requestSupabase,
+  supabaseErrorMessage
+} from "./supabase.js";
 
 const serverRoot = dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: resolve(serverRoot, ".env") });
@@ -304,6 +309,11 @@ app.post("/api/auth/login", async (req, res) => {
       body: { email, password }
     });
     if (!response.ok) {
+      if (isEmailConfirmationError(payload)) {
+        return res.status(403).json({
+          error: "Confirm your email address using the link we sent before signing in."
+        });
+      }
       if (response.status === 400 || response.status === 401) {
         return res.status(401).json({ error: "Email or password is incorrect." });
       }

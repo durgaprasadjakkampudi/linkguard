@@ -13,6 +13,18 @@ export function supabaseErrorMessage(payload, fallback) {
   return fallback;
 }
 
+export function isEmailConfirmationError(payload) {
+  const errorCode = [payload?.error_code, payload?.code]
+    .find(value => typeof value === "string")
+    ?.toLowerCase();
+  if (errorCode === "email_not_confirmed") return true;
+
+  return ["msg", "message", "error_description", "error"].some(key =>
+    typeof payload?.[key] === "string" &&
+    /email[_ ]not[_ ]confirmed/i.test(payload[key])
+  );
+}
+
 export async function requestSupabase(path, {
   method = "GET",
   body,

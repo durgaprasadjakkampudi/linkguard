@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { getSupabaseConfig, requestSupabase, supabaseErrorMessage } from "./supabase.js";
+import {
+  getSupabaseConfig,
+  isEmailConfirmationError,
+  requestSupabase,
+  supabaseErrorMessage
+} from "./supabase.js";
 
 test("Supabase config requires URL and anon key", () => {
   assert.equal(getSupabaseConfig({ SUPABASE_URL: "https://example.supabase.co" }), null);
@@ -42,4 +47,10 @@ test("Supabase errors expose a safe provider message when available", () => {
     "User already registered"
   );
   assert.equal(supabaseErrorMessage({}, "Fallback"), "Fallback");
+});
+
+test("Supabase identifies unconfirmed email sign-ins", () => {
+  assert.equal(isEmailConfirmationError({ error_code: "email_not_confirmed" }), true);
+  assert.equal(isEmailConfirmationError({ msg: "Email not confirmed" }), true);
+  assert.equal(isEmailConfirmationError({ msg: "Invalid login credentials" }), false);
 });
