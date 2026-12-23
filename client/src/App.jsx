@@ -56,6 +56,7 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [history, setHistory] = useState({
     enabled: false,
@@ -109,6 +110,7 @@ function App() {
   const handleAuth = async (event) => {
     event.preventDefault();
     setAuthError("");
+    setAuthNotice("");
     setAuthLoading(true);
     try {
       const response = await fetch(`${API_BASE_URL}/api/auth/${authMode}`, {
@@ -119,6 +121,11 @@ function App() {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not authenticate.");
+      if (data.confirmationRequired) {
+        setPassword("");
+        setAuthNotice(data.message || "Check your email to confirm your account, then sign in.");
+        return;
+      }
       setAuthUser(data.user);
       setPassword("");
       await loadHistory();
@@ -204,12 +211,13 @@ function App() {
               <label>Email address<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
               <label>Password<input type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} value={password} onChange={(event) => setPassword(event.target.value)} minLength={authMode === "register" ? 12 : undefined} maxLength={128} required /></label>
               <button type="submit" disabled={authLoading}>{authLoading ? <LoaderCircle className="spin" size={17} /> : <Shield size={17} />}{authLoading ? "Please wait..." : authMode === "login" ? "Sign in" : "Create private account"}</button>
-              <button type="button" className="auth-toggle" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); }}>
+              <button type="button" className="auth-toggle" onClick={() => { setAuthMode(authMode === "login" ? "register" : "login"); setAuthError(""); setAuthNotice(""); }}>
                 {authMode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
               </button>
             </form>
             {authError && <div className="error" role="alert"><AlertTriangle size={17} />{authError}</div>}
-            <p className="privacy-note"><Shield size={13} /> Scan summaries are private to your account. Full URLs are not saved to MongoDB history.</p>
+            {authNotice && <p className="auth-notice" role="status">{authNotice}</p>}
+            <p className="privacy-note"><Shield size={13} /> Scan summaries are private to your account. Full URLs are not saved to Supabase history.</p>
           </section>
         ) : !report ? (
           <>
@@ -234,7 +242,7 @@ function App() {
               </form>
               <label className="private-scan-toggle">
                 <input type="checkbox" checked={privateScan} onChange={(event) => setPrivateScan(event.target.checked)} disabled={loading} />
-                <span><strong>Private scan</strong> Skip RDAP and VirusTotal; don’t save this scan to MongoDB.</span>
+                <span><strong>Private scan</strong> Skip RDAP and VirusTotal; don’t save this scan to Supabase.</span>
               </label>
               <div className="privacy-note">
                 <AlertTriangle size={13} />
